@@ -199,14 +199,16 @@ def parse_player_chunk(chunk):
     }
 
 
-def parse_players_blob(text):
-    # Distinct players in this cell are separated by a noticeably wider run of spaces
-    # (3+) than the gap between a single player's own fields (jersey#/name/goal-count,
-    # which is consistently 1-2 spaces) — see module docstring examples gathered from
-    # real /Game/Events pages during development.
-    chunks = re.split(r"\s{3,}", text.strip())
-    players = [parse_player_chunk(c) for c in chunks if c.strip()]
-    return [p for p in players if p]
+def parse_goal_players(cell):
+    # The scorer and assists are separated by jersey numbers, not stable
+    # whitespace. Ignore invalid nested <td> markup containing on-ice players.
+    text = " ".join(
+        str(part) for part in cell.find_all(string=True)
+        if part.find_parent("td") is cell
+    )
+    text = " ".join(text.split())
+    parts = re.split(r"(?<!\S)(?=\d+\.\s+)", text)
+    return [p for part in parts if (p := parse_player_chunk(part))]
 
 
 def parse_game_events(soup, home_team, away_team):
@@ -219,29 +221,21 @@ def parse_game_events(soup, home_team, away_team):
         "goals": [],
     }
     final_score_text = None
-    for table in soup.find_all("table"):
-        for tr in table.find_all("tr"):
-            cells = cell_texts(tr)
-            if not cells:
-                continue
-            label = cells[0].strip().lower()
-            if label in ("shots", "saves", "pim") and len(cells) >= 6 and cells[4].strip().lower() == label:
-                try:
-                    home_val = int(re.sub(r"\D", "", cells[1]))
-                except ValueError:
-                    home_val = None
-                try:
-                    away_val = int(re.sub(r"\D", "", cells[5]))
-                except ValueError:
-                    away_val = None
-                if label == "shots":
-                    result["shots"] = [home_val, away_val]
-                    if len(cells) > 3 and "final score" in cells[3].lower():
-                        final_score_text = cells[3]
-                elif label == "saves":
-                    result["saves"] = [home_val, away_val]
-                elif label == "pim":
-                    result["pim"] = [home_val, away_val]
+    for tr in soup.find_all("tr"):
+        cells = [c.get_text(" ", strip=True) for c in tr.find_all("td", recursive=False)]
+        if len(cells) < 4:
+            continue
+        label = cells[0].lower()
+        if label not in ("shots", "saves", "pim"):
+            continue
+        away_label = next((i for i in range(2, len(cells)-1) if cells[i].lower() == label), None)
+        if away_label is None:
+            continue
+        home_val, away_val = (int(value) if value.isdecimal() else None
+                              for value in (cells[1], cells[away_label + 1]))
+        result[label] = [home_val, away_val]
+        if label == "shots":
+            final_score_text = next((cell for cell in cells[2:away_label] if "final score" in cell.lower()), None)
 
     if final_score_text:
         m = re.search(r"(\d+)\s*-\s*(\d+)\s*\(([^)]+)\)", final_score_text)
@@ -261,36 +255,47 @@ def parse_game_events(soup, home_team, away_team):
     if result["homeScore"] is None:
         return None  # doesn't look like a real finished-game report page
 
-    events_table = None
-    for table in soup.find_all("table"):
-        if "Goalkeeper Summary" in table.get_text():
-            events_table = table
-            break
+    heading = next((th for th in soup.find_all("th")
+                    if th.get_text(" ", strip=True) == "Goalkeeper Summary"), None)
+    events_table = heading.find_parent("table") if heading else None
     if events_table is None:
         return result
 
     current_period = None
     raw_goals = []
     for tr in events_table.find_all("tr"):
-        cells = cell_texts(tr)
+        if tr.find_parent("table") is not events_table:
+            continue
+        tags = tr.find_all(["td", "th"], recursive=False)
+        cells = [c.get_text(" ", strip=True) for c in tags]
         if not cells:
             continue
-        first = cells[0].strip()
-        rest_empty = all(not c.strip() for c in cells[1:])
-        if rest_empty and (PERIOD_LABEL_RE.match(first) or first.lower() in ("overtime", "shootout")):
-            current_period = first
+        first = cells[0]
+        if not any(cells[1:]):
+            if PERIOD_LABEL_RE.match(first):
+                current_period = first.lower()
+            elif first.lower() == "overtime":
+                current_period = "Overtime"
+            elif first.lower() in ("shootout", "game winning shot"):
+                current_period = "Shootout"
             continue
         if len(cells) < 4:
             continue
-        gm = GOAL_SCORE_RE.match(cells[1].strip())
+        gm = GOAL_SCORE_RE.match(cells[1])
         if not gm:
             continue
-        players = parse_players_blob(cells[3])
+        winning_shot = gm.group(3).strip() == "GWS"
+        if winning_shot:
+            if current_period != "Shootout" or tuple(map(int, gm.groups()[:2])) != (result["homeScore"], result["awayScore"]):
+                continue
+        elif not re.fullmatch(r"\d{1,3}:\d{2}", first):
+            continue
+        players = parse_goal_players(tags[3])
         if not players:
             continue
         raw_goals.append({
             "period": current_period,
-            "time": first,
+            "time": "–" if winning_shot else first,
             "homeScore": int(gm.group(1)),
             "awayScore": int(gm.group(2)),
             "situation": gm.group(3).strip(),
@@ -340,14 +345,16 @@ def parse_games_table(table):
     # which is exactly the "only one match per date shown" symptom that was reported.
     last_date = None
     for tr in table.find_all("tr"):
-        texts = cell_texts(tr)
-        cell_tags = tr.find_all(["td", "th"])
+        if tr.find_parent("table") is not table:
+            continue
+        cell_tags = tr.find_all(["td", "th"], recursive=False)
+        texts = [c.get_text(" ", strip=True) for c in cell_tags]
         if not texts or texts[0].lower() == "date":
             continue
         if all(not c for c in texts):
             continue
 
-        date_match = re.match(r"\d{4}-\d{2}-\d{2}", texts[0])
+        date_match = re.match(r"^\d{4}-\d{2}-\d{2}(?=\s|$)", texts[0])
 
         game_idx = None
         home, away = "", ""
@@ -359,7 +366,7 @@ def parse_games_table(table):
                 break
 
         if date_match:
-            date_raw = texts[0]
+            date_raw = date_match.group()
             last_date = date_raw
         elif last_date is not None and game_idx is not None:
             # No date in this row, but we've seen one earlier in the table and this
@@ -381,6 +388,13 @@ def parse_games_table(table):
             away = parts[1].strip() if len(parts) > 1 else game_text
             game_idx = 1
 
+        times = set()
+        for cell in texts[:game_idx]:
+            match = re.fullmatch(r"(?:\d{4}-\d{2}-\d{2}\s+)?((?:[01]\d|2[0-3]):[0-5]\d)", cell)
+            if match:
+                times.add(match.group(1))
+        if len(times) == 1:
+            date_raw = f"{date_raw} {times.pop()}"
         entry = {"date": date_raw, "home": home, "away": away, "played": False, "gameId": None}
 
         # Result: scan cells after the game cell for a "N - N" score (not anchored to
@@ -416,20 +430,31 @@ def parse_games_table(table):
     return games
 
 
-def parse_schedule_results(soup):
-    games = []
-    for table in find_all_tables_by_headers(soup, ["date", "game"]):
-        games.extend(parse_games_table(table))
-    # de-dupe (Overview page can list the same game in both a "Results" and general table)
-    seen = set()
-    unique = []
+def merge_games(games):
+    # A match may occur in multiple tables with different detail. Keep a final
+    # score rather than a fixture, and carry over a known time for that match.
+    unique = {}
     for g in games:
-        key = (g["date"], g["home"], g["away"])
-        if key in seen:
+        day = g["date"].split()[0]
+        key = (day, g["home"], g["away"])
+        previous = unique.get(key)
+        if previous is None:
+            unique[key] = g.copy()
             continue
-        seen.add(key)
-        unique.append(g)
-    return unique
+        preferred = g if (g["played"], bool(g.get("gameId"))) > (previous["played"], bool(previous.get("gameId"))) else previous
+        merged = preferred.copy()
+        timed = next((entry["date"] for entry in (preferred, g, previous) if " " in entry["date"]), None)
+        if timed:
+            merged["date"] = timed
+        unique[key] = merged
+    return list(unique.values())
+
+
+def parse_schedule_results(soup):
+    return merge_games(
+        game for table in find_all_tables_by_headers(soup, ["date", "game"])
+        for game in parse_games_table(table)
+    )
 
 
 def find_stat_header(table):
@@ -606,8 +631,7 @@ def scrape_league(key, cfg):
         schedule_html = fetch(f"{BASE}/ScheduleAndResults/Schedule/{league_id}")
         schedule_soup = soupify(schedule_html)
         more_games = parse_schedule_results(schedule_soup)
-        if len(more_games) > len(games):
-            games = more_games
+        games = merge_games([*more_games, *games])
     except RuntimeError:
         pass
 
@@ -631,7 +655,7 @@ def scrape_league(key, cfg):
         try:
             ev_html = fetch(f"{BASE}/Game/Events/{gid}")
             details = parse_game_events(soupify(ev_html), g["home"], g["away"])
-            if details:
+            if details and (details["homeScore"], details["awayScore"]) == (g["homeScore"], g["awayScore"]):
                 game_details[str(gid)] = details
         except RuntimeError:
             pass
