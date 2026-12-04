@@ -2,49 +2,70 @@ name: shl-sync
 
 on:
   schedule:
-    - cron: '0 5 * * *'   # daily, 05:00 UTC (early morning in Sweden, after the previous night's games)
-  workflow_dispatch: {}
+    - cron: '0 5 * * *'  # Full daily update (UTC)
+    - cron: '11,41 0,14-23 * * *'
+      timezone: 'Europe/Stockholm'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        description: Typ av uppdatering
+        default: full
+        options:
+          - full
+          - results
 
 permissions:
   contents: write
 
 concurrency:
   group: shl-sync
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   sync:
     runs-on: ubuntu-latest
+    env:
+      MODE: ${{ ((github.event_name == 'schedule' && github.event.schedule != '0 5 * * *') || inputs.mode == 'results') && 'results' || 'full' }}
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          ref: main
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.x'
-
+          python-version: '3.12'
+      - name: Check whether a game could have finished
+        id: due
+        run: |
+          if [ "$MODE" = full ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            due=$(python fetch_shl_evening.py --due)
+            echo "run=$due" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install dependencies
+        if: steps.due.outputs.run == 'true'
         run: pip install beautifulsoup4 lxml
-
-      - name: Fetch SHL + HockeyAllsvenskan data
-        run: python3 fetch_shl.py
-
-      - name: Validate JSON
+      - name: Fetch current hockey data
+        if: steps.due.outputs.run == 'true'
         run: |
-          python3 -c "
-          import json
-          d = json.load(open('shl-briefen-data.json'))
-          leagues = d.get('leagues', {})
-          assert leagues, 'no leagues in payload'
-          for key, league in leagues.items():
-              print(key, '-', league.get('label'), ':', len(league.get('standings', [])), 'teams,',
-                    len(league.get('recentResults', [])), 'recent results,',
-                    len(league.get('upcoming', [])), 'upcoming')
-          "
-
-      - name: Commit and push
+          if [ "$MODE" = full ]; then
+            python fetch_shl.py
+          else
+            python fetch_shl_evening.py
+          fi
+      - name: Validate data and publish only changes
+        if: steps.due.outputs.run == 'true'
         run: |
+          python -c "import json; d=json.load(open('shl-briefen-data.json')); assert set(d['leagues']) == {'shl','allsvenskan'}"
+          git add shl-briefen-data.json
+          git diff --cached --quiet && exit 0
           git config user.name "shl-briefen-bot"
           git config user.email "shl-briefen-bot@users.noreply.github.com"
-          git add shl-briefen-data.json
-          git commit -m "Update SHL + HockeyAllsvenskan data" || exit 0
-          git push
+          git commit -m "Update SHL + HockeyAllsvenskan data ($MODE)"
+          for attempt in 1 2 3; do
+            git pull --rebase origin main || exit 1
+            if git push origin HEAD:main; then exit 0; fi
+            sleep 3
+          done
+          exit 1

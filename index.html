@@ -423,6 +423,7 @@ footer { text-align: center; color: var(--text-muted); font-size: 12.5px; paddin
     <section id="section-matches" class="section">
         <div class="card">
             <h2>Resultat <span class="season-tag" id="matches-season-tag"></span></h2>
+            <p id="match-data-status" style="color:var(--text-muted);font-size:0.83rem" hidden></p>
             <div id="results-list" class="status">Laddar…</div>
         </div>
         <div class="card">
@@ -702,6 +703,7 @@ function setTab(tab) {
     document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     document.querySelectorAll('.section').forEach(s => s.classList.toggle('active', s.id === 'section-' + tab));
     if (tab === 'news') showNewsForLeague(currentLeague);
+    if (tab === 'matches') loadData();
 }
 function setStat(stat) {
     currentStat = stat;
@@ -712,16 +714,46 @@ function setStat(stat) {
 /* =========================================================
    Data: shl-briefen-data.json (samma-origin, skrivs av shl-sync-action)
 ========================================================= */
-async function loadData() {
+const SPORT_URL = 'https://raw.githubusercontent.com/timsor68/SHL-briefen/main/shl-briefen-data.json';
+let sportRequest = null, sportCheckedAt = null, sportFromBackup = false;
+function snapshotDate(data) {
+    return Date.parse(data?.publishedAt || data?.fetched_at);
+}
+async function fetchSportSnapshot(url) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6500);
     try {
-        const res = await fetch('shl-briefen-data.json?t=' + Date.now(), { cache: 'no-store' });
+        const res = await fetch(url, { cache: 'no-store', signal: controller.signal });
         if (!res.ok) throw new Error('HTTP ' + res.status);
-        siteData = await res.json();
-    } catch (e) {
-        console.warn('Kunde inte läsa shl-briefen-data.json:', e);
-        siteData = null;
-    }
-    renderAll();
+        const snapshot = await res.json();
+        if (!Number.isFinite(snapshotDate(snapshot)) ||
+            !['shl','allsvenskan'].every(key => Array.isArray(snapshot?.leagues?.[key]?.standings))) {
+            throw new Error('Oanvändbar matchfil');
+        }
+        return snapshot;
+    } finally { clearTimeout(timeout); }
+}
+function loadData() {
+    if (sportRequest) return sportRequest;
+    if (sportCheckedAt !== null && Date.now() - sportCheckedAt < 5*60_000) return Promise.resolve(siteData);
+    sportCheckedAt = Date.now();
+    sportRequest = (async () => {
+        let fetched;
+        try {
+            fetched = await fetchSportSnapshot(SPORT_URL + '?v=' + Math.floor(Date.now() / (5*60_000)));
+            sportFromBackup = false;
+        } catch (e) {
+            sportFromBackup = true;
+            if (!siteData) {
+                try { fetched = await fetchSportSnapshot('shl-briefen-data.json'); }
+                catch { console.warn('Kunde inte läsa sportdata:', e); }
+            }
+        }
+        if (fetched && (!siteData || snapshotDate(fetched) >= snapshotDate(siteData))) siteData = fetched;
+        renderAll();
+        return siteData;
+    })().finally(() => { sportRequest = null; });
+    return sportRequest;
 }
 function leagueData() {
     return siteData && siteData.leagues ? siteData.leagues[currentLeague] : null;
@@ -750,7 +782,8 @@ function sportDataStatus(league, snapshotTime, now = Date.now()) {
 function renderAll() {
     const status = document.getElementById('sport-data-status');
     if (status) {
-        status.textContent = sportDataStatus(leagueData(), siteData?.fetched_at);
+        status.textContent = sportDataStatus(leagueData(), siteData?.fetched_at)
+            + (sportFromBackup && siteData ? ' Senaste hämtningen misslyckades; visar en sparad kopia.' : '');
         status.hidden = false;
     }
     renderMatches();
@@ -774,6 +807,15 @@ function renderMatches() {
     const ld = leagueData();
     const seasonTag = document.getElementById('matches-season-tag');
     seasonTag.textContent = ld && ld.seasonLabel ? ld.seasonLabel : '';
+    const matchStatus = document.getElementById('match-data-status');
+    if (matchStatus) {
+        const stamp = Date.parse(ld?.matchesUpdatedAt || ld?.sync?.updated_at || siteData?.fetched_at);
+        matchStatus.hidden = !ld || !Number.isFinite(stamp);
+        matchStatus.textContent = matchStatus.hidden ? '' : 'Matchresultat senast uppdaterade: ' +
+            new Date(stamp).toLocaleString('sv-SE', {
+                timeZone:'Europe/Stockholm', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'
+            }) + '.';
+    }
     const resultsEl = document.getElementById('results-list');
     const upcomingEl = document.getElementById('upcoming-list');
     if (!ld) {
@@ -1256,6 +1298,9 @@ function showNewsForLeague(league) {
 }
 
 /* Init */
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && currentTab === 'matches') loadData();
+});
 loadData();
 showNewsForLeague(currentLeague);
 setInterval(() => {
