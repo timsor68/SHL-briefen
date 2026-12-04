@@ -24,6 +24,8 @@ import json
 import re
 import sys
 import time
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from datetime import datetime, timezone
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
@@ -47,7 +49,7 @@ def fetch(url, retries=3):
             req = Request(url, headers={"User-Agent": UA})
             with urlopen(req, timeout=30) as resp:
                 return resp.read().decode("utf-8", errors="replace")
-        except (URLError, HTTPError) as e:
+        except (URLError, HTTPError, TimeoutError) as e:
             last_err = e
             time.sleep(2)
     raise RuntimeError(f"Failed to fetch {url}: {last_err}")
@@ -626,14 +628,12 @@ def scrape_league(key, cfg):
     standings = parse_standings(overview_soup)
     games = parse_schedule_results(overview_soup)
 
-    # The dedicated Schedule page has a longer game list than the Overview snippet.
-    try:
-        schedule_html = fetch(f"{BASE}/ScheduleAndResults/Schedule/{league_id}")
-        schedule_soup = soupify(schedule_html)
-        more_games = parse_schedule_results(schedule_soup)
-        games = merge_games([*more_games, *games])
-    except RuntimeError:
-        pass
+    # Do not let a short Overview replace the full schedule on a source error.
+    schedule_html = fetch(f"{BASE}/ScheduleAndResults/Schedule/{league_id}")
+    schedule = parse_schedule_results(soupify(schedule_html))
+    if len(schedule) < 14:
+        raise RuntimeError("The scheduled games table was missing or incomplete")
+    games = merge_games([*schedule, *games])
 
     stats = scrape_statistics(league_id)
 
@@ -672,34 +672,116 @@ def scrape_league(key, cfg):
     }
 
 
+def score_matches(detail, game):
+    return isinstance(detail, dict) and (detail.get("homeScore"), detail.get("awayScore")) == (
+        game.get("homeScore"), game.get("awayScore")
+    )
+
+
+def reconcile_league(fresh, prior, prior_timestamp, now):
+    standings = fresh["standings"]
+    if (len(standings) != 14 or {r["rank"] for r in standings} != set(range(1, 15))
+            or len({r["team"] for r in standings}) != 14 or not fresh.get("seasonLabel")):
+        raise ValueError("Incomplete standings or unverified season")
+    if prior and prior.get("seasonLabel") and fresh["seasonLabel"] < prior["seasonLabel"]:
+        raise ValueError("Source fell back to an older season")
+    if not prior or any(fresh.get(k) != prior.get(k) for k in ("leagueId", "seasonLabel")):
+        prior = {}   # Do not merge unrelated seasons.
+    if prior.get("recentResults") and len(fresh["recentResults"]) < len(prior["recentResults"]):
+        raise ValueError("Published results have unexpectedly disappeared")
+    if not fresh["recentResults"] and any(r["gp"] > 0 for r in standings):
+        raise ValueError("Games were played, but no results were found")
+
+    old_sync = prior.get("sync", {})
+    old_default = old_sync.get("updated_at") or prior_timestamp
+    old_retained = old_sync.get("retained", {})
+    kept, missing = {}, []
+
+    def preserve(new, old, key, path, required=False):
+        if new.get(key):
+            return
+        if old.get(key):
+            new[key] = old[key]
+            kept[path] = old_retained.get(path) or old_default
+        elif required:
+            missing.append(path)
+
+    played = bool(fresh["recentResults"])
+    for key in ("scoringLeaders", "goalieLeaders", "goalieGAA"):
+        preserve(fresh, prior, key, key, required=played)
+    for group in ("playerStats", "teamStats"):
+        for key in fresh[group]:
+            if group == "teamStats" and len({row.get("Team") for row in fresh[group][key] if row.get("Team")}) != 14:
+                fresh[group][key] = []
+            preserve(fresh[group], prior.get(group, {}), key, f"{group}.{key}", required=played)
+
+    details = fresh["gameDetails"]
+    prior_details = prior.get("gameDetails", {})
+    for game in fresh["recentResults"]:
+        if not game.get("gameId"):
+            continue
+        gid = str(game["gameId"])
+        path = f"gameDetails.{gid}"
+        current = details.get(gid)
+        old = prior_details.get(gid)
+        expected = game["homeScore"] + game["awayScore"]
+        if score_matches(current, game) and len(current.get("goals", [])) == expected:
+            continue
+        if (score_matches(old, game) and len(old.get("goals", [])) >
+                (len(current.get("goals", [])) if score_matches(current, game) else -1)):
+            details[gid] = old
+            kept[path] = old_retained.get(path) or old_default
+        if len(details.get(gid, {}).get("goals", [])) != expected:
+            missing.append(path)
+
+    fresh["sync"] = {"status": "partial" if kept or missing else "fresh",
+                     "updated_at": now, "retained": kept, "missing": missing}
+    return fresh
+
+
 def main():
-    out = {
-        "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "leagues": {},
-    }
-    had_error = False
+    path = Path(OUT_FILE)
+    previous = {}
+    if path.exists():
+        previous = json.loads(path.read_text(encoding="utf-8"))
+    previous_leagues = previous.get("leagues", {})
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    out = {"fetched_at": now, "leagues": {}}
+    fresh_count = 0
     for key, cfg in LEAGUES.items():
+        prior = previous_leagues.get(key)
         try:
-            out["leagues"][key] = scrape_league(key, cfg)
-            n = len(out["leagues"][key]["standings"])
-            print(f"{cfg['label']}: {n} teams, "
-                  f"{len(out['leagues'][key]['recentResults'])} recent results, "
-                  f"{len(out['leagues'][key]['upcoming'])} upcoming, "
-                  f"season={out['leagues'][key]['seasonLabel']}")
-        except Exception as e:
-            had_error = True
-            print(f"ERROR scraping {cfg['label']}: {e}", file=sys.stderr)
+            league = reconcile_league(scrape_league(key, cfg), prior, previous.get("fetched_at"), now)
+            out["leagues"][key] = league
+            fresh_count += 1
+            if league["sync"]["status"] == "partial":
+                print(f"::warning::{cfg['label']}: retained {len(league['sync']['retained'])} and missing "
+                      f"{len(league['sync']['missing'])} sources", file=sys.stderr)
+        except (ValueError, KeyError, TypeError, RuntimeError) as e:
+            print(f"::warning::{cfg['label']}: update unavailable: {e}", file=sys.stderr)
+            if prior:
+                out["leagues"][key] = {
+                    **prior,
+                    "sync": {**prior.get("sync", {}),
+                             "updated_at": prior.get("sync", {}).get("updated_at") or previous.get("fetched_at"),
+                             "status": "carried"},
+                }
 
-    if not out["leagues"]:
-        raise SystemExit("No league data scraped at all — aborting write.")
+    if not fresh_count:
+        raise SystemExit("No usable league update; published data left unchanged.")
+    if set(out["leagues"]) != set(LEAGUES):
+        raise SystemExit("A league has no usable data or backup; published data left unchanged.")
 
-    with open(OUT_FILE, "w", encoding="utf-8") as f:
-        json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
-
+    temp_path = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temp:
+            temp_path = Path(temp.name)
+            json.dump(out, temp, ensure_ascii=False, separators=(",", ":"))
+        temp_path.replace(path)
+    finally:
+        if temp_path and temp_path.exists():
+            temp_path.unlink()
     print(f"Wrote {OUT_FILE}")
-    if had_error:
-        # Non-fatal: partial data is still useful, but flag it in the Action log.
-        print("Completed with partial errors — see above.", file=sys.stderr)
 
 
 if __name__ == "__main__":
