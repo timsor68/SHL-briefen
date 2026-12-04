@@ -432,48 +432,41 @@ def parse_schedule_results(soup):
     return unique
 
 
-def parse_player_stat_table_from_table(table, limit=60):
-    """Same row/column extraction as parse_player_stat_table(), but takes an
-    already-located <table> tag directly — used when a page has more than one
-    matching table (e.g. Powerplay + Penalty Killing on one page) and the caller
-    has already picked the right one out of find_all_tables_by_headers()."""
-    header_cells = table.find_all("th")
-    if not header_cells:
-        first_row = table.find("tr")
-        header_cells = first_row.find_all(["td", "th"]) if first_row else []
-    headers = [c.get_text(strip=True) for c in header_cells]
-    rows = []
+def find_stat_header(table):
+    """Match the actual column row, not a title or a nested layout table."""
     for tr in table.find_all("tr"):
-        cells = cell_texts(tr)
-        if not cells or cells == headers:
+        if tr.find_parent("table") is not table:
             continue
-        if cells[0].lower() in ("rk", "#", ""):
-            if not re.match(r"^\d", cells[0]):
-                continue
-        row = {}
-        for i, h in enumerate(headers):
-            if i < len(cells):
-                row[h or f"col{i}"] = cells[i]
-        if row:
-            rows.append(row)
-        if len(rows) >= limit:
-            break
-    return rows
+        cells = tr.find_all("th", recursive=False)
+        headers = [c.get_text(" ", strip=True) for c in cells]
+        if headers and headers[0].lower() in ("rk", "#"):
+            if not any(c.get("colspan", "1") != "1" or c.get("rowspan", "1") != "1" for c in cells):
+                return tr, ["Name" if h.casefold() == "player" else h for h in headers]
+    return None, []
 
 
 def parse_player_stat_table(soup, required_words, limit=60):
-    table = find_table_by_headers(soup, required_words)
-    if not table:
-        return []
-    return parse_player_stat_table_from_table(table, limit=limit)
+    for table in soup.find_all("table"):
+        header, headers = find_stat_header(table)
+        normalized = {h.casefold().rstrip(".") for h in headers}
+        if not header or not set(required_words).issubset(normalized):
+            continue
+        rows = []
+        for tr in table.find_all("tr"):
+            if tr.find_parent("table") is not table:
+                continue
+            cells = [c.get_text(" ", strip=True) for c in tr.find_all("td", recursive=False)]
+            if len(cells) != len(headers) or not re.fullmatch(r"[0-9]+\.?", cells[0]):
+                continue
+            rows.append({h or f"col{i}": cells[i] for i, h in enumerate(headers)})
+            if len(rows) >= limit:
+                break
+        if rows:
+            return rows
+    return []
 
 
-# Extra player leaderboard pages beyond Scoring/Goalies (SVS%). All follow the same
-# "Rk | No | Name | Team | Pos | GP | ..." template as ScoringLeaders, so the generic
-# parse_player_stat_table() works unchanged — only the URL slug and JSON key differ.
-# required_words=["team", "gp"] (rather than the ["player"] used for the original two
-# calls) because those two words are the ones directly confirmed present in every one
-# of these pages' visible column headers.
+# The extra leaderboard pages use the same ranked-player column layout.
 EXTRA_SKATER_STAT_PAGES = {
     "goals": "GoalScoringLeaders",
     "assists": "AssistLeaders",
@@ -542,6 +535,66 @@ def resolve_season(league_id):
     return league_id, season_label, soup
 
 
+def scrape_statistics(league_id):
+    scoring, goalies = [], []
+    try:
+        scoring_html = fetch(f"{BASE}/Players/Statistics/ScoringLeaders/{league_id}")
+        scoring = parse_player_stat_table(soupify(scoring_html), ["name", "team", "tp"], limit=60)
+    except RuntimeError:
+        pass
+    try:
+        goalies_html = fetch(f"{BASE}/Players/Statistics/LeadingGoaliesSVS/{league_id}")
+        goalies = parse_player_stat_table(soupify(goalies_html), ["name", "team", "svs%"], limit=40)
+    except RuntimeError:
+        pass
+
+    # Extra skater leaderboards (goals, assists, +/-, faceoffs, powerplay, shorthanded,
+    # defensemen, penalty minutes). Each page is fetched independently and wrapped in its
+    # own try/except so one broken/renamed URL doesn't take down the whole sync.
+    player_stats = {}
+    for key, slug in EXTRA_SKATER_STAT_PAGES.items():
+        try:
+            html = fetch(f"{BASE}/Players/Statistics/{slug}/{league_id}")
+            player_stats[key] = parse_player_stat_table(soupify(html), ["name", "team", "gp"], limit=60)
+        except RuntimeError:
+            player_stats[key] = []
+
+    goalie_gaa = []
+    try:
+        gaa_html = fetch(f"{BASE}/Players/Statistics/LeadingGoaliesGAA/{league_id}")
+        goalie_gaa = parse_player_stat_table(soupify(gaa_html), ["team", "gaa"], limit=40)
+    except RuntimeError:
+        pass
+
+    # Team stats: Powerplay-efficiency + Penalty-killing live on the same page as two
+    # separate tables; match the percentage column rather than their position.
+    team_powerplay, team_penalty_kill, team_fair_play = [], [], []
+    try:
+        pppk_html = fetch(f"{BASE}/Teams/Statistics/{TEAM_PP_PK_URL}/{league_id}")
+        pppk_soup = soupify(pppk_html)
+        team_powerplay = parse_player_stat_table(pppk_soup, ["team", "pp%"], limit=20)
+        team_penalty_kill = parse_player_stat_table(pppk_soup, ["team", "pk%"], limit=20)
+    except RuntimeError:
+        pass
+    try:
+        fp_html = fetch(f"{BASE}/Teams/Statistics/{TEAM_FAIR_PLAY_URL}/{league_id}")
+        team_fair_play = parse_player_stat_table(soupify(fp_html), ["team", "pavg"], limit=20)
+    except RuntimeError:
+        pass
+
+    return {
+        "scoringLeaders": scoring,
+        "goalieLeaders": goalies,
+        "goalieGAA": goalie_gaa,
+        "playerStats": player_stats,
+        "teamStats": {
+            "powerplay": team_powerplay,
+            "penaltyKilling": team_penalty_kill,
+            "fairPlay": team_fair_play,
+        },
+    }
+
+
 def scrape_league(key, cfg):
     league_id, season_label, overview_soup = resolve_season(cfg["id"])
 
@@ -558,54 +611,7 @@ def scrape_league(key, cfg):
     except RuntimeError:
         pass
 
-    scoring, goalies = [], []
-    try:
-        scoring_html = fetch(f"{BASE}/Players/Statistics/ScoringLeaders/{league_id}")
-        scoring = parse_player_stat_table(soupify(scoring_html), ["player"], limit=60)
-    except RuntimeError:
-        pass
-    try:
-        goalies_html = fetch(f"{BASE}/Players/Statistics/LeadingGoaliesSVS/{league_id}")
-        goalies = parse_player_stat_table(soupify(goalies_html), ["player"], limit=40)
-    except RuntimeError:
-        pass
-
-    # Extra skater leaderboards (goals, assists, +/-, faceoffs, powerplay, shorthanded,
-    # defensemen, penalty minutes). Each page is fetched independently and wrapped in its
-    # own try/except so one broken/renamed URL doesn't take down the whole sync.
-    player_stats = {}
-    for key, slug in EXTRA_SKATER_STAT_PAGES.items():
-        try:
-            html = fetch(f"{BASE}/Players/Statistics/{slug}/{league_id}")
-            player_stats[key] = parse_player_stat_table(soupify(html), ["team", "gp"], limit=60)
-        except RuntimeError:
-            player_stats[key] = []
-
-    goalie_gaa = []
-    try:
-        gaa_html = fetch(f"{BASE}/Players/Statistics/LeadingGoaliesGAA/{league_id}")
-        goalie_gaa = parse_player_stat_table(soupify(gaa_html), ["team", "gaa"], limit=40)
-    except RuntimeError:
-        pass
-
-    # Team stats: Powerplay-efficiency + Penalty-killing live on the same page as two
-    # separate tables (in that order); Fair Play is its own single-table page.
-    team_powerplay, team_penalty_kill, team_fair_play = [], [], []
-    try:
-        pppk_html = fetch(f"{BASE}/Teams/Statistics/{TEAM_PP_PK_URL}/{league_id}")
-        pppk_soup = soupify(pppk_html)
-        pppk_tables = find_all_tables_by_headers(pppk_soup, ["team", "gp"])
-        if len(pppk_tables) >= 1:
-            team_powerplay = parse_player_stat_table_from_table(pppk_tables[0], limit=20)
-        if len(pppk_tables) >= 2:
-            team_penalty_kill = parse_player_stat_table_from_table(pppk_tables[1], limit=20)
-    except RuntimeError:
-        pass
-    try:
-        fp_html = fetch(f"{BASE}/Teams/Statistics/{TEAM_FAIR_PLAY_URL}/{league_id}")
-        team_fair_play = parse_player_stat_table(soupify(fp_html), ["team", "pavg"], limit=20)
-    except RuntimeError:
-        pass
+    stats = scrape_statistics(league_id)
 
     games.sort(key=lambda g: g["date"])
     played = [g for g in games if g.get("played")]
@@ -637,15 +643,7 @@ def scrape_league(key, cfg):
         "standings": standings,
         "recentResults": recent,
         "upcoming": upcoming[:30],
-        "scoringLeaders": scoring,
-        "goalieLeaders": goalies,
-        "goalieGAA": goalie_gaa,
-        "playerStats": player_stats,
-        "teamStats": {
-            "powerplay": team_powerplay,
-            "penaltyKilling": team_penalty_kill,
-            "fairPlay": team_fair_play,
-        },
+        **stats,
         "gameDetails": game_details,
     }
 
