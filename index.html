@@ -415,6 +415,7 @@ footer { text-align: center; color: var(--text-muted); font-size: 12.5px; paddin
     <section id="section-news" class="section active">
         <div class="card">
             <h2>Senaste nytt</h2>
+            <p id="hockey-news-status" role="status" style="color:var(--text-muted);font-size:0.83rem"></p>
             <div id="news"></div>
         </div>
     </section>
@@ -674,7 +675,7 @@ let currentLeague = 'shl';
 let currentTab = 'news';
 let currentStat = 'scoring';
 let siteData = null; // parsed shl-briefen-data.json
-let newsState = { general: null, byLeague: { shl: null, allsvenskan: null } };
+let newsState = { snapshot: null, pending: null, lastAttempt: null };
 
 const BRAND_TEXT = {
     shl: { wordmark: 'SHL-briefen', tagline: 'Svensk elithockey — nyheter, tabeller &amp; statistik', footer: 'SHL-briefen • Svensk elithockey, samlad på ett ställe.', title: 'SHL-briefen — Den ultimata hockey-dashboarden' },
@@ -1100,70 +1101,110 @@ function renderStats() {
 }
 
 /* =========================================================
-   Nyheter — samma proxy-kedja-mönster som NFL-briefen/Fotbollsbriefen:
-   rss2json (server-side RSS->JSON, CORS-öppet) för varje källa, med en
-   hård timeout per källa så en trög/nere källa aldrig hänger upp hela
-   listan.
+   Nyheter hämtas från en sparad fil som uppdateras av GitHub Actions.
+   Läs huvudgrenens fil direkt: en GITHUB_TOKEN-push kan uppdatera filen
+   utan att starta om GitHub Pages. Den publicerade filen är reserv.
 ========================================================= */
-const LEAGUE_NEWS_FEED = {
-    shl: { name: 'SHL.se', url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent('https://www.shl.se/api/articles/rss') },
-    allsvenskan: { name: 'Hockeyallsvenskan.se', url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent('https://www.hockeyallsvenskan.se/api/articles/rss') },
-};
-const GENERAL_NEWS_FEEDS = [
-    { name: 'Expressen Hockey', url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent('https://feeds.expressen.se/hockey') },
-    { name: 'Aftonbladet Hockey', url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent('https://rss.aftonbladet.se/rss2/small/pages/sections/sportbladet/hockey/') },
-    { name: 'Hockeysverige', url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent('https://hockeysverige.se/feed/') },
-    { name: 'SVT Sport Ishockey', url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent('https://www.svt.se/sport/ishockey/rss.xml') },
-    { name: 'Dagens Hockey', url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent('https://www.dagenshockey.se/feed/') },
-    { name: 'SvenskaFans Hockeyzon', url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent('https://www.svenskafans.com/rss/site/7') },
-    // Bredare sport/nyhetsflöden, verifierade live av Timo (skärmdumpar 10/8) men inte
-    // hockeyspecifika — DN:s täcker all sport (kula, simning, fotboll...), SvD:s täcker
-    // HELA sajten (även politik). Båda går igenom samma hockeyfilter som lokaltidningarna.
-    { name: 'DN Sport', url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent('https://www.dn.se/rss/sport'), mixedSports: true },
-    { name: 'SvD', url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent('https://www.svd.se/feed/articles.rss'), mixedSports: true },
-    // Lokaltidningar (NTM-koncernen) — täcker enskilda klubbar djupare än rikstäckande
-    // källor, men blandar hockey med annan lokal sport, därav mixedSports:true.
-    { name: 'Corren (Linköping)', url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent('https://www.corren.se/rss/sport'), mixedSports: true, homeLeague: 'shl' },
-    { name: 'NSD (Luleå)', url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent('https://www.nsd.se/rss/sport'), mixedSports: true, homeLeague: 'shl' },
-    { name: 'Norran (Skellefteå)', url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent('https://www.norran.se/rss/sport'), mixedSports: true, homeLeague: 'shl' },
-    { name: 'UNT (Uppsala)', url: 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent('https://www.unt.se/rss/sport'), mixedSports: true, homeLeague: 'allsvenskan' },
-];
+const OWN_NEWS_URL = 'https://raw.githubusercontent.com/timsor68/SHL-briefen/main/hockey-news.json';
+const NEWS_MAX_AGE = 3 * 60 * 60_000;
+const newsEscape = v => String(v ?? '').replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+function externalNewsUrl(value) {
+    try {
+        const url = new URL(value);
+        return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password ? url.href : '';
+    } catch { return ''; }
+}
 function isHockeyArticle(article) {
-    if (article.categories && article.categories.some(c => c.toLowerCase().includes('hockey'))) return true;
-    if (article.link && /\/(is)?hockey\//i.test(article.link)) return true;
-    const text = (article.title + ' ' + article.description).toLowerCase();
-    return text.includes('hockey');
+    if (article.categories.some(c => /hockey/i.test(c))) return true;
+    if (/\/(?:is)?hockey\//i.test(article.link)) return true;
+    return /hockey/i.test(article.title + ' ' + article.description);
 }
-async function fetchWithTimeout(url, options, timeoutMs = 8000) {
+function pickLeagueNews(snapshot, league) {
+    const rows = Object.entries(snapshot?.sources || {}).flatMap(([key, source]) => {
+        if (!source || (source.league && source.league !== league) || !Array.isArray(source.items)) return [];
+        return source.items.flatMap(item => {
+            if (!item || typeof item.title !== 'string') return [];
+            const link = externalNewsUrl(item.link);
+            const date = new Date(item.pubDate);
+            if (!link || !item.pubDate || !Number.isFinite(date.getTime()) || !item.title.trim()) return [];
+            const a = { title:item.title, link, pubDate:date, description: typeof item.description === 'string' ? item.description : '',
+                thumbnail:externalNewsUrl(item.thumbnail), source:source.name || key, saved:source.status === 'saved',
+                categories:Array.isArray(item.categories) ? item.categories.filter(c => typeof c === 'string') : [],
+                official:source.league === league };
+            if (source.mixed && !isHockeyArticle(a)) return [];
+            if (!a.official) {
+                const topic = a.categories.join(' ').toLowerCase();
+                const path = new URL(link).pathname.toLowerCase();
+                if (topic.includes('hockeyallsvenskan') || path.includes('/hockeyallsvenskan/')) {
+                    if (league !== 'allsvenskan') return [];
+                } else if (/\bshl\b/.test(topic) || path.includes('/shl/')) {
+                    if (league !== 'shl') return [];
+                } else if (!mentionsLeague(a, league)) return [];
+            }
+            return [a];
+        });
+    }).sort((a,b) => (b.pubDate - a.pubDate) || (Number(b.official) - Number(a.official)));
+    const links = new Set(), titles = new Set();
+    return rows.filter(a => {
+        const url = new URL(a.link);
+        const key = url.hostname.replace(/^www\./, '') + url.pathname.replace(/\/$/, '');
+        const title = a.title.trim().toLocaleLowerCase('sv-SE').replace(/\s+/g,' ');
+        if (links.has(key) || titles.has(title)) return false;
+        links.add(key); titles.add(title);
+        return true;
+    });
+}
+async function fetchNewsSnapshot(url) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), 6500);
     try {
-        return await fetch(url, { ...options, signal: controller.signal });
-    } finally {
-        clearTimeout(timer);
-    }
-}
-async function fetchRssFeed(feed) {
-    try {
-        const res = await fetchWithTimeout(feed.url, { cache: 'no-store' });
-        const data = await res.json();
-        if (data && data.status === 'ok' && data.items && data.items.length) {
-            return data.items.map(item => ({
-                title: item.title,
-                link: item.link,
-                description: item.description ? item.description.replace(/<[^>]*>/g, '').substring(0, 180) + '…' : '',
-                pubDate: new Date(item.pubDate),
-                source: feed.name,
-                thumbnail: item.thumbnail || (item.enclosure && item.enclosure.link) || '',
-                categories: item.categories || [],
-                mixedSports: !!feed.mixedSports,
-                homeLeague: feed.homeLeague || null
-            }));
+        const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP '+res.status);
+        const snapshot = await res.json();
+        if (!snapshot?.sources || !Number.isFinite(Date.parse(snapshot.generatedAt)) ||
+            !Object.values(snapshot.sources).some(s => Array.isArray(s?.items) && s.items.length)) {
+            throw new Error('Oanvändbar nyhetsfil');
         }
-    } catch (e) {
-        console.warn('Nyhetskälla misslyckades:', feed.name, e);
+        return snapshot;
+    } finally { clearTimeout(timer); }
+}
+function loadNewsSnapshot() {
+    if (newsState.pending) return newsState.pending;
+    if (newsState.lastAttempt !== null && Date.now() - newsState.lastAttempt < 5*60_000) {
+        return Promise.resolve(newsState.snapshot);
     }
-    return [];
+    newsState.lastAttempt = Date.now();
+    newsState.pending = (async () => {
+        try {
+            const bucket = Math.floor(Date.now() / (5*60_000));
+            const snapshot = await fetchNewsSnapshot(OWN_NEWS_URL + '?v=' + bucket);
+            if (!newsState.snapshot || Date.parse(snapshot.generatedAt) >= Date.parse(newsState.snapshot.generatedAt)) {
+                newsState.snapshot = snapshot;
+            }
+        } catch (e) {
+            if (!newsState.snapshot) {
+                try { newsState.snapshot = await fetchNewsSnapshot('hockey-news.json'); }
+                catch { console.warn('Kunde inte läsa nyhetsfilen.', e); }
+            }
+        }
+        return newsState.snapshot;
+    })().finally(() => { newsState.pending = null; });
+    return newsState.pending;
+}
+function newsStatus(snapshot, league, articles, now = Date.now()) {
+    if (!snapshot) return 'Kunde inte hämta nyhetsfilen.';
+    const saved = Date.parse(snapshot.generatedAt);
+    const stamp = new Date(saved).toLocaleString('sv-SE', {
+        timeZone:'Europe/Stockholm', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'
+    });
+    let text = now - saved > NEWS_MAX_AGE
+        ? 'Nyhetsfilen är inte nyuppdaterad. Visar sparade nyheter från ' + stamp + '.'
+        : 'Nyhetsfilen hämtad från källorna: ' + stamp + '.';
+    const official = snapshot.sources[league === 'shl' ? 'shl' : 'ha'];
+    if (official?.status !== 'fresh') text += ' Ligans egen nyhetskälla kunde inte uppdateras.';
+    if (articles.some(a => a.saved)) text += ' Några artiklar visas från senaste fungerande hämtning.';
+    return text;
 }
 function renderNewsSkeleton() {
     let html = '';
@@ -1179,67 +1220,47 @@ function renderNewsSkeleton() {
     }
     document.getElementById('news').innerHTML = html;
 }
-function renderArticles(articles) {
+function renderArticles(articles, snapshot, league) {
     const el = document.getElementById('news');
+    document.getElementById('hockey-news-status').textContent = newsStatus(snapshot, league, articles);
     if (!articles.length) {
-        el.innerHTML = '<div class="status">Kunde inte hämta nyheter just nu — försök igen om en stund.</div>';
+        el.innerHTML = snapshot ? '<div class="status">Inga artiklar hittades för den här serien i nyhetsfilen.</div>'
+                                : '<div class="status">Kunde inte ladda nyheter just nu.</div>';
         return;
     }
     el.innerHTML = articles.map(a => {
         const team = detectArticleTeam(a);
-        const media = a.thumbnail
-            ? `<img class="article-thumb" src="${a.thumbnail}" data-team="${team || ''}" loading="lazy" onerror="handleThumbError(this)" />`
+        const media = a.thumbnail.startsWith('https://')
+            ? `<img class="article-thumb" src="${newsEscape(a.thumbnail)}" alt="" data-team="${newsEscape(team || '')}" loading="lazy" onerror="handleThumbError(this)" />`
             : (team ? articleTeamThumb(team) : '<div class="article-thumb-placeholder coin"></div>');
         return `
         <div class="article">
             ${media}
             <div class="article-content">
-                <div class="article-meta">${a.source} · ${a.pubDate.toLocaleDateString('sv-SE', { day: 'numeric', month: 'short' })}</div>
-                <div class="article-title"><a href="${a.link}" target="_blank" rel="noopener">${a.title}</a></div>
-                <div class="article-desc">${a.description}</div>
+                <div class="article-meta">${newsEscape(a.source)} · ${a.pubDate.toLocaleDateString('sv-SE', { timeZone:'Europe/Stockholm', day:'numeric', month:'short' })}${a.saved ? ' · Sparad' : ''}</div>
+                <div class="article-title"><a href="${newsEscape(a.link)}" target="_blank" rel="noopener noreferrer">${newsEscape(a.title)}</a></div>
+                <div class="article-desc">${newsEscape(a.description)}</div>
             </div>
         </div>
-    `;
+        `;
     }).join('');
 }
-async function ensureGeneralNews() {
-    if (newsState.general) return newsState.general;
-    const results = await Promise.all(GENERAL_NEWS_FEEDS.map(fetchRssFeed));
-    newsState.general = results.flat().filter(a => !a.mixedSports || isHockeyArticle(a));
-    return newsState.general;
-}
-async function loadNewsForLeague(league) {
-    renderNewsSkeleton();
-    const [official, general] = await Promise.all([
-        fetchRssFeed(LEAGUE_NEWS_FEED[league]),
-        ensureGeneralNews()
-    ]);
-    // A general-feed article belongs in this league's list only if it POSITIVELY names
-    // one of this league's clubs (or, for a local paper with a homeLeague tag, simply
-    // belongs to that paper's own club). Articles naming no recognizable Swedish club
-    // at all — NHL news, VM-coverage, schedule-wide announcements — are left out rather
-    // than guessed into both lists; better to under-show than leak in unrelated content.
-    const relevant = general.filter(a => {
-        if (a.homeLeague) return a.homeLeague === league;
-        if (a.link && a.link.includes('/hockeyallsvenskan/')) return league === 'allsvenskan';
-        return mentionsLeague(a, league);
-    });
-    const merged = official.concat(relevant).sort((a, b) => b.pubDate - a.pubDate);
-    newsState.byLeague[league] = merged;
-    if (currentLeague === league && currentTab === 'news') renderArticles(merged.slice(0, 40));
-}
 function showNewsForLeague(league) {
-    const cached = newsState.byLeague[league];
-    if (cached) {
-        renderArticles(cached.slice(0, 40));
-    } else {
-        loadNewsForLeague(league);
-    }
+    const show = snapshot => {
+        if (currentLeague !== league || currentTab !== 'news') return;
+        renderArticles(pickLeagueNews(snapshot, league).slice(0,40), snapshot, league);
+    };
+    if (newsState.snapshot) show(newsState.snapshot);
+    else renderNewsSkeleton();
+    loadNewsSnapshot().then(show);
 }
 
 /* Init */
 loadData();
-loadNewsForLeague(currentLeague);
+showNewsForLeague(currentLeague);
+setInterval(() => {
+    if (!document.hidden && currentTab === 'news') showNewsForLeague(currentLeague);
+}, 60 * 60_000);
 </script>
 </body>
 </html>
