@@ -410,6 +410,8 @@ footer { text-align: center; color: var(--text-muted); font-size: 12.5px; paddin
 </header>
 
 <main class="wrap">
+    <p id="sport-data-status" role="status" aria-live="polite" hidden
+       style="color:var(--text-muted);font-size:0.83rem;margin:0.7rem 0"></p>
     <section id="section-news" class="section active">
         <div class="card">
             <h2>Senaste nytt</h2>
@@ -723,7 +725,33 @@ async function loadData() {
 function leagueData() {
     return siteData && siteData.leagues ? siteData.leagues[currentLeague] : null;
 }
+function sportDataStatus(league, snapshotTime, now = Date.now()) {
+    if (!league) return 'Kunde inte hämta matcher, tabell eller statistik.';
+    const sync = league.sync;
+    const updated = Date.parse(sync?.updated_at || snapshotTime);
+    const format = ts => new Date(ts).toLocaleString('sv-SE', {
+        timeZone:'Europe/Stockholm', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'
+    });
+    if (!Number.isFinite(updated)) return 'Tidpunkten för senaste sportuppdatering är okänd.';
+    const stamp = format(updated);
+    if (sync?.status === 'carried') return 'Hämtningen för serien misslyckades. Visar sparade sportdata från ' + stamp + '.';
+    if (now - updated > 36 * 3600000) return 'Sportdata har inte kunnat bekräftas på över 36 timmar. Senast hämtade: ' + stamp + '.';
+    if (sync?.status === 'partial') {
+        const used = Object.values(sync.retained || {});
+        const dates = used.map(ts => Date.parse(ts)).filter(Number.isFinite);
+        const saved = used.length ? ' Vissa uppgifter är sparade' + (dates.length ? ' (äldsta från ' + format(Math.min(...dates)) + ').' : '.') : '';
+        const missing = sync.missing?.length ? ' Vissa uppgifter kunde inte hämtas.' : '';
+        return 'Sportdata delvis uppdaterade: ' + stamp + '.' + saved + missing;
+    }
+    return 'Sportdata senast hämtade: ' + stamp + '.';
+}
+
 function renderAll() {
+    const status = document.getElementById('sport-data-status');
+    if (status) {
+        status.textContent = sportDataStatus(leagueData(), siteData?.fetched_at);
+        status.hidden = false;
+    }
     renderMatches();
     renderTable();
     renderStats();
