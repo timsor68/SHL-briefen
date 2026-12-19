@@ -391,8 +391,8 @@ footer { text-align: center; color: var(--text-muted); font-size: 12.5px; paddin
             </div>
         </div>
         <div class="league-switch">
-            <button class="league-btn active" data-league="shl" onclick="setLeague('shl')">SHL</button>
-            <button class="league-btn" data-league="allsvenskan" onclick="setLeague('allsvenskan')">HockeyAllsvenskan</button>
+            <button class="league-btn active" data-league="shl" onclick="setLeague('shl')" aria-pressed="true">SHL</button>
+            <button class="league-btn" data-league="allsvenskan" onclick="setLeague('allsvenskan')" aria-pressed="false">HockeyAllsvenskan</button>
         </div>
     </div>
     <div class="wrap hero-wrap">
@@ -401,10 +401,10 @@ footer { text-align: center; color: var(--text-muted); font-size: 12.5px; paddin
     </div>
     <div class="wrap">
         <nav class="tabs">
-            <button class="tab-btn active" data-tab="news" onclick="setTab('news')">Nyheter</button>
-            <button class="tab-btn" data-tab="matches" onclick="setTab('matches')">Matcher</button>
-            <button class="tab-btn" data-tab="table" onclick="setTab('table')">Tabell</button>
-            <button class="tab-btn" data-tab="stats" onclick="setTab('stats')">Statistik</button>
+            <button class="tab-btn active" data-tab="news" onclick="setTab('news')" aria-pressed="true">Nyheter</button>
+            <button class="tab-btn" data-tab="matches" onclick="setTab('matches')" aria-pressed="false">Matcher</button>
+            <button class="tab-btn" data-tab="table" onclick="setTab('table')" aria-pressed="false">Tabell</button>
+            <button class="tab-btn" data-tab="stats" onclick="setTab('stats')" aria-pressed="false">Statistik</button>
         </nav>
     </div>
 </header>
@@ -444,26 +444,26 @@ footer { text-align: center; color: var(--text-muted); font-size: 12.5px; paddin
             <h2>Statistik <span class="season-tag" id="stats-season-tag"></span></h2>
             <div class="stat-group-label">Spelare</div>
             <div class="stat-subnav">
-                <button class="active" data-stat="scoring" onclick="setStat('scoring')">Skytteligan</button>
-                <button data-stat="goals" onclick="setStat('goals')">Mål</button>
-                <button data-stat="assists" onclick="setStat('assists')">Assist</button>
-                <button data-stat="plusMinus" onclick="setStat('plusMinus')">+/-</button>
-                <button data-stat="faceoffs" onclick="setStat('faceoffs')">Tekningar</button>
-                <button data-stat="powerplay" onclick="setStat('powerplay')">Powerplay</button>
-                <button data-stat="shorthanded" onclick="setStat('shorthanded')">Boxplay</button>
-                <button data-stat="defensemen" onclick="setStat('defensemen')">Backpoäng</button>
-                <button data-stat="penalties" onclick="setStat('penalties')">Utvisningar</button>
+                <button class="active" data-stat="scoring" onclick="setStat('scoring')" aria-pressed="true">Skytteligan</button>
+                <button data-stat="goals" onclick="setStat('goals')" aria-pressed="false">Mål</button>
+                <button data-stat="assists" onclick="setStat('assists')" aria-pressed="false">Assist</button>
+                <button data-stat="plusMinus" onclick="setStat('plusMinus')" aria-pressed="false">+/-</button>
+                <button data-stat="faceoffs" onclick="setStat('faceoffs')" aria-pressed="false">Tekningar</button>
+                <button data-stat="powerplay" onclick="setStat('powerplay')" aria-pressed="false">Powerplay</button>
+                <button data-stat="shorthanded" onclick="setStat('shorthanded')" aria-pressed="false">Boxplay</button>
+                <button data-stat="defensemen" onclick="setStat('defensemen')" aria-pressed="false">Backpoäng</button>
+                <button data-stat="penalties" onclick="setStat('penalties')" aria-pressed="false">Utvisningar</button>
             </div>
             <div class="stat-group-label">Målvakter</div>
             <div class="stat-subnav">
-                <button data-stat="goalies" onclick="setStat('goalies')">Räddningsprocent</button>
-                <button data-stat="goalieGaa" onclick="setStat('goalieGaa')">Insläppta/match</button>
+                <button data-stat="goalies" onclick="setStat('goalies')" aria-pressed="false">Räddningsprocent</button>
+                <button data-stat="goalieGaa" onclick="setStat('goalieGaa')" aria-pressed="false">Insläppta/match</button>
             </div>
             <div class="stat-group-label">Lag</div>
             <div class="stat-subnav">
-                <button data-stat="teamPowerplay" onclick="setStat('teamPowerplay')">Powerplay%</button>
-                <button data-stat="teamPenaltyKill" onclick="setStat('teamPenaltyKill')">Boxplay%</button>
-                <button data-stat="teamFairPlay" onclick="setStat('teamFairPlay')">Fair Play</button>
+                <button data-stat="teamPowerplay" onclick="setStat('teamPowerplay')" aria-pressed="false">Powerplay%</button>
+                <button data-stat="teamPenaltyKill" onclick="setStat('teamPenaltyKill')" aria-pressed="false">Boxplay%</button>
+                <button data-stat="teamFairPlay" onclick="setStat('teamFairPlay')" aria-pressed="false">Fair Play</button>
             </div>
             <div id="stats-wrap" class="status">Laddar…</div>
         </div>
@@ -692,7 +692,11 @@ function applyBrandText(league) {
 }
 function setLeague(league) {
     currentLeague = league;
-    document.querySelectorAll('.league-btn').forEach(b => b.classList.toggle('active', b.dataset.league === league));
+    document.querySelectorAll('.league-btn').forEach(b => {
+        const selected = b.dataset.league === league;
+        b.classList.toggle('active', selected);
+        b.setAttribute('aria-pressed', String(selected));
+    });
     document.body.classList.toggle('league-allsvenskan', league === 'allsvenskan');
     applyBrandText(league);
     renderAll();
@@ -700,14 +704,22 @@ function setLeague(league) {
 }
 function setTab(tab) {
     currentTab = tab;
-    document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    document.querySelectorAll('.tab-btn').forEach(b => {
+        const selected = b.dataset.tab === tab;
+        b.classList.toggle('active', selected);
+        b.setAttribute('aria-pressed', String(selected));
+    });
     document.querySelectorAll('.section').forEach(s => s.classList.toggle('active', s.id === 'section-' + tab));
     if (tab === 'news') showNewsForLeague(currentLeague);
-    if (tab === 'matches') loadData();
+    if (tab !== 'news') loadData();
 }
 function setStat(stat) {
     currentStat = stat;
-    document.querySelectorAll('.stat-subnav button').forEach(b => b.classList.toggle('active', b.dataset.stat === stat));
+    document.querySelectorAll('.stat-subnav button').forEach(b => {
+        const selected = b.dataset.stat === stat;
+        b.classList.toggle('active', selected);
+        b.setAttribute('aria-pressed', String(selected));
+    });
     renderStats();
 }
 
@@ -749,8 +761,9 @@ function loadData() {
                 catch { console.warn('Kunde inte läsa sportdata:', e); }
             }
         }
-        if (fetched && (!siteData || snapshotDate(fetched) >= snapshotDate(siteData))) siteData = fetched;
-        renderAll();
+        const apply = fetched && (!siteData || snapshotDate(fetched) > snapshotDate(siteData));
+        if (apply) siteData = fetched;
+        renderAll(Boolean(apply));
         return siteData;
     })().finally(() => { sportRequest = null; });
     return sportRequest;
@@ -776,19 +789,28 @@ function sportDataStatus(league, snapshotTime, now = Date.now()) {
         const missing = sync.missing?.length ? ' Vissa uppgifter kunde inte hämtas.' : '';
         return 'Sportdata delvis uppdaterade: ' + stamp + '.' + saved + missing;
     }
-    return 'Sportdata senast hämtade: ' + stamp + '.';
+    return 'Tabell och statistik senast hämtade: ' + stamp + '.';
 }
 
-function renderAll() {
+function renderAll(refreshViews = true) {
     const status = document.getElementById('sport-data-status');
     if (status) {
-        status.textContent = sportDataStatus(leagueData(), siteData?.fetched_at)
+        const label = sportDataStatus(leagueData(), siteData?.fetched_at)
             + (sportFromBackup && siteData ? ' Senaste hämtningen misslyckades; visar en sparad kopia.' : '');
+        if (status.textContent !== label) status.textContent = label;
         status.hidden = false;
     }
-    renderMatches();
-    renderTable();
-    renderStats();
+    if (refreshViews || !siteData) {
+        const focused = document.activeElement?.dataset.gameId;
+        renderMatches();
+        renderTable();
+        renderStats();
+        if (focused && currentTab === 'matches') {
+            document.querySelectorAll('.game-row[data-game-id]').forEach(row => {
+                if (row.dataset.gameId === focused) row.focus({preventScroll: true});
+            });
+        }
+    }
 }
 
 function fmtDate(raw) {
@@ -842,7 +864,7 @@ function gameRow(g) {
     // gameId av någon anledning saknades vid skrapningen) förblir oklickbara.
     const clickable = g.played && g.gameId;
     const rowAttrs = clickable
-        ? ` class="game-row clickable" onclick="openGameModal(${g.gameId})" role="button" tabindex="0" onkeydown="if(event.key==='Enter'){openGameModal(${g.gameId})}"`
+        ? ` class="game-row clickable" data-game-id="${g.gameId}" aria-haspopup="dialog" onclick="openGameModal(${g.gameId}, this)" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault(); if(!event.repeat) openGameModal(${g.gameId}, this)}"`
         : ` class="game-row"`;
     return `
         <div${rowAttrs}>
@@ -870,7 +892,8 @@ const PERIOD_NAMES_SV = {
 const SITUATION_LABELS = { 'PP1': 'Powerplay', 'PP2': 'Powerplay 5-3', 'PS': 'Straffslag', 'SH': 'Boxplay' };
 function situationLabel(tag) { return SITUATION_LABELS[tag] || tag; }
 
-function openGameModal(gameId) {
+let gameModalOpener = null;
+function openGameModal(gameId, opener) {
     const ld = leagueData();
     const backdrop = document.getElementById('game-modal-backdrop');
     const content = document.getElementById('game-modal-content');
@@ -878,15 +901,35 @@ function openGameModal(gameId) {
     const g = ld ? (ld.recentResults || []).find(x => x.gameId === gameId) : null;
     content.innerHTML = (details && g) ? renderGameModalContent(g, details)
         : '<div class="modal-empty">Ingen matchstatistik tillgänglig. Detaljerad statistik hämtas bara för de senaste matcherna.</div>';
+    gameModalOpener = opener || document.activeElement;
     backdrop.classList.add('open');
+    document.querySelectorAll('body > header, body > main, body > footer').forEach(el => { el.inert = true; });
     document.body.style.overflow = 'hidden';
+    backdrop.querySelector('.modal-close').focus();
 }
 function closeGameModal() {
-    document.getElementById('game-modal-backdrop').classList.remove('open');
+    const backdrop = document.getElementById('game-modal-backdrop');
+    if (!backdrop.classList.contains('open')) return;
+    backdrop.classList.remove('open');
+    document.querySelectorAll('body > header, body > main, body > footer').forEach(el => { el.inert = false; });
     document.body.style.overflow = '';
+    const restore = gameModalOpener?.isConnected ? gameModalOpener : document.querySelector('.tab-btn[data-tab="matches"]');
+    restore?.focus({preventScroll: true});
+    gameModalOpener = null;
 }
-document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeGameModal();
+document.addEventListener('keydown', e => {
+    const backdrop = document.getElementById('game-modal-backdrop');
+    if (!backdrop.classList.contains('open')) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeGameModal(); }
+    if (e.key === 'Tab') {
+        const items = [...backdrop.querySelectorAll('button:not([disabled]), a[href], [tabindex="0"]')];
+        if (!items.length) return;
+        const first = items[0], last = items.at(-1), active = document.activeElement;
+        if ((e.shiftKey && active === first) || (!e.shiftKey && active === last) || !backdrop.contains(active)) {
+            e.preventDefault();
+            (e.shiftKey ? last : first).focus();
+        }
+    }
 });
 
 function renderGameModalContent(g, d) {
@@ -1162,6 +1205,20 @@ function isHockeyArticle(article) {
     if (/\/(?:is)?hockey\//i.test(article.link)) return true;
     return /hockey/i.test(article.title + ' ' + article.description);
 }
+function isOutsideEliteHockey(article) {
+    const path = new URL(article.link).pathname.toLowerCase();
+    const title = article.title.toLowerCase();
+    const desc = article.description.toLowerCase();
+    const topic = article.categories.join(' ').toLowerCase();
+    const wrongSport = /innebandy|fotboll|basket|handboll|bandy|volleyboll|speedway|motorsport/;
+    const ageGroup = /\b(?:u|j)[\s-]?(?:1[4-9]|2[0-2])(?:\b|[-–])|junior(?:serie|hockey)|sdhl|hockeyettan/;
+    // Bedöm artikelns ämne, inte en biografisk referens i löptexten.
+    if (wrongSport.test(path.replace(/ishockey/g, '')) || ageGroup.test(path) ||
+        ageGroup.test(title + ' ' + topic) || /\b(?:libk|innebandy|sdhl)\b/.test(title)) return true;
+    if (/\b(?:linköping\s+ibk|innebandy|superligan|u(?:16|18|20)\s+(?:region|nationell))\b/.test(desc) &&
+        !/\b(?:shl|hockeyallsvenskan)\b/.test(title + ' ' + topic)) return true;
+    return false;
+}
 function pickLeagueNews(snapshot, league) {
     const rows = Object.entries(snapshot?.sources || {}).flatMap(([key, source]) => {
         if (!source || (source.league && source.league !== league) || !Array.isArray(source.items)) return [];
@@ -1175,6 +1232,7 @@ function pickLeagueNews(snapshot, league) {
                 categories:Array.isArray(item.categories) ? item.categories.filter(c => typeof c === 'string') : [],
                 official:source.league === league };
             if (source.mixed && !isHockeyArticle(a)) return [];
+            if (!a.official && isOutsideEliteHockey(a)) return [];
             if (!a.official) {
                 const topic = a.categories.join(' ').toLowerCase();
                 const path = new URL(link).pathname.toLowerCase();
@@ -1298,9 +1356,12 @@ function showNewsForLeague(league) {
 }
 
 /* Init */
-document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && currentTab === 'matches') loadData();
-});
+function refreshVisibleSport() {
+    if (!document.hidden && currentTab !== 'news' &&
+        !document.getElementById('game-modal-backdrop').classList.contains('open')) loadData();
+}
+document.addEventListener('visibilitychange', refreshVisibleSport);
+setInterval(refreshVisibleSport, 5 * 60_000);
 loadData();
 showNewsForLeague(currentLeague);
 setInterval(() => {
