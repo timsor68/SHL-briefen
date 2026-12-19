@@ -1249,13 +1249,16 @@ function pickLeagueNews(snapshot, league) {
     return rows.filter(a => {
         const url = new URL(a.link);
         const key = url.hostname.replace(/^www\./, '') + url.pathname.replace(/\/$/, '');
-        // Samma rubrik samma svenska publiceringsdag, även om källorna har olika typografi.
-        // Matcha inte liknande ord eller olika rubriker om samma lag.
-        const title = a.pubDate.toLocaleDateString('sv-SE', {timeZone:'Europe/Stockholm'}) + '|' +
-            a.title.normalize('NFKC').toLocaleLowerCase('sv-SE')
-                .replace(/[’‘]/g, "'").replace(/[”„“]/g, '"').replace(/[‐‑‒–—]/g, '-').replace(/\s+/g, ' ').trim();
-        if (links.has(key) || titles.has(title)) return false;
-        links.add(key); titles.add(title);
+        // Matcha syndikerad text, inte bara en kort generisk rubrik.
+        const norm = value => value.normalize('NFKC').toLocaleLowerCase('sv-SE')
+            .replace(/[’‘]/g, "'").replace(/[”„“]/g, '"').replace(/[‐‑‒–—]/g, '-').replace(/\s+/g, ' ').trim();
+        const excerpt = norm(a.description);
+        const duplicate = excerpt.split(' ').length >= 8
+            ? a.pubDate.toLocaleDateString('sv-SE', {timeZone:'Europe/Stockholm'}) + '|' + norm(a.title) + '|' + excerpt
+            : null;
+        if (links.has(key) || (duplicate && titles.has(duplicate))) return false;
+        links.add(key);
+        if (duplicate) titles.add(duplicate);
         return true;
     });
 }
