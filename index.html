@@ -676,7 +676,7 @@ let currentLeague = 'shl';
 let currentTab = 'news';
 let currentStat = 'scoring';
 let siteData = null; // parsed shl-briefen-data.json
-let newsState = { snapshot: null, pending: null, lastAttempt: null };
+let newsState = { snapshot: null, pending: null, lastAttempt: null, fallback: false };
 
 const BRAND_TEXT = {
     shl: { wordmark: 'SHL-briefen', tagline: 'Svensk elithockey — nyheter, tabeller &amp; statistik', footer: 'SHL-briefen', title: 'SHL-briefen' },
@@ -848,7 +848,7 @@ function renderMatches() {
     const results = (ld.recentResults || []).slice().reverse();
     const upcoming = ld.upcoming || [];
     resultsEl.innerHTML = results.length ? results.map(gameRow).join('') : '<div class="status">Inga spelade matcher i den här säsongen ännu.</div>';
-    upcomingEl.innerHTML = upcoming.length ? upcoming.map(gameRow).join('') : '<div class="status">Ingen kommande spelschema hittad.</div>';
+    upcomingEl.innerHTML = upcoming.length ? upcoming.map(gameRow).join('') : '<div class="status">Inga kommande matcher i den hämtade matchlistan.</div>';
 }
 function gameRow(g) {
     const scoreHtml = g.played
@@ -1249,7 +1249,11 @@ function pickLeagueNews(snapshot, league) {
     return rows.filter(a => {
         const url = new URL(a.link);
         const key = url.hostname.replace(/^www\./, '') + url.pathname.replace(/\/$/, '');
-        const title = a.title.trim().toLocaleLowerCase('sv-SE').replace(/\s+/g,' ');
+        // Samma rubrik samma svenska publiceringsdag, även om källorna har olika typografi.
+        // Matcha inte liknande ord eller olika rubriker om samma lag.
+        const title = a.pubDate.toLocaleDateString('sv-SE', {timeZone:'Europe/Stockholm'}) + '|' +
+            a.title.normalize('NFKC').toLocaleLowerCase('sv-SE')
+                .replace(/[’‘]/g, "'").replace(/[”„“]/g, '"').replace(/[‐‑‒–—]/g, '-').replace(/\s+/g, ' ').trim();
         if (links.has(key) || titles.has(title)) return false;
         links.add(key); titles.add(title);
         return true;
@@ -1279,10 +1283,12 @@ function loadNewsSnapshot() {
         try {
             const bucket = Math.floor(Date.now() / (5*60_000));
             const snapshot = await fetchNewsSnapshot(OWN_NEWS_URL + '?v=' + bucket);
+            newsState.fallback = false;
             if (!newsState.snapshot || Date.parse(snapshot.generatedAt) >= Date.parse(newsState.snapshot.generatedAt)) {
                 newsState.snapshot = snapshot;
             }
         } catch (e) {
+            newsState.fallback = true;
             if (!newsState.snapshot) {
                 try { newsState.snapshot = await fetchNewsSnapshot('hockey-news.json'); }
                 catch { console.warn('Kunde inte läsa nyhetsfilen.', e); }
@@ -1292,13 +1298,13 @@ function loadNewsSnapshot() {
     })().finally(() => { newsState.pending = null; });
     return newsState.pending;
 }
-function newsStatus(snapshot, league, articles, now = Date.now()) {
+function newsStatus(snapshot, league, articles, now = Date.now(), usingFallback = newsState.fallback) {
     if (!snapshot) return 'Kunde inte hämta nyhetsfilen.';
     const saved = Date.parse(snapshot.generatedAt);
     const stamp = new Date(saved).toLocaleString('sv-SE', {
         timeZone:'Europe/Stockholm', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'
     });
-    let text = now - saved > NEWS_MAX_AGE
+    let text = usingFallback || now - saved > NEWS_MAX_AGE
         ? 'Visar sparade nyheter från ' + stamp + '.'
         : 'Nyhetsfilen hämtad från källorna: ' + stamp + '.';
     const official = snapshot.sources[league === 'shl' ? 'shl' : 'ha'];
@@ -1351,7 +1357,10 @@ function showNewsForLeague(league) {
         renderArticles(pickLeagueNews(snapshot, league).slice(0,40), snapshot, league);
     };
     if (newsState.snapshot) show(newsState.snapshot);
-    else renderNewsSkeleton();
+    else {
+        document.getElementById('hockey-news-status').textContent = 'Hämtar nyheter…';
+        renderNewsSkeleton();
+    }
     loadNewsSnapshot().then(show);
 }
 
