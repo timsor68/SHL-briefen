@@ -403,6 +403,7 @@ footer { text-align: center; color: var(--text-muted); font-size: 12.5px; paddin
         <nav class="tabs">
             <button class="tab-btn active" data-tab="news" onclick="setTab('news')" aria-pressed="true">Nyheter</button>
             <button class="tab-btn" data-tab="matches" onclick="setTab('matches')" aria-pressed="false">Matcher</button>
+            <button class="tab-btn" data-tab="team" onclick="setTab('team')" aria-pressed="false">Mitt lag</button>
             <button class="tab-btn" data-tab="table" onclick="setTab('table')" aria-pressed="false">Tabell</button>
             <button class="tab-btn" data-tab="stats" onclick="setTab('stats')" aria-pressed="false">Statistik</button>
         </nav>
@@ -420,6 +421,21 @@ footer { text-align: center; color: var(--text-muted); font-size: 12.5px; paddin
         </div>
     </section>
 
+    <section id="section-team" class="section">
+        <div class="card">
+            <h2>Mitt lag</h2>
+            <label for="my-team-select">Klubb</label>
+            <select id="my-team-select" style="max-width:100%;margin-left:.5rem;padding:.45rem;color:inherit;background:var(--card-bg)" onchange="chooseMyTeam(this.value)">
+                <option value="">Välj lag</option>
+            </select>
+            <p id="my-team-games" role="status"></p>
+        </div>
+        <div class="card" id="my-team-news-box" hidden>
+            <h2>Klubbnyheter</h2>
+            <p id="my-team-news-status" role="status"></p>
+            <ul id="my-team-news"></ul>
+        </div>
+    </section>
     <section id="section-matches" class="section">
         <div class="card">
             <h2>Resultat <span class="season-tag" id="matches-season-tag"></span></h2>
@@ -701,6 +717,7 @@ function setLeague(league) {
     applyBrandText(league);
     renderAll();
     if (currentTab === 'news') showNewsForLeague(league);
+    if (currentTab === 'team') refreshMyTeamNews();
 }
 function setTab(tab) {
     currentTab = tab;
@@ -711,6 +728,7 @@ function setTab(tab) {
     });
     document.querySelectorAll('.section').forEach(s => s.classList.toggle('active', s.id === 'section-' + tab));
     if (tab === 'news') showNewsForLeague(currentLeague);
+    if (tab === 'team') { renderMyTeam(); refreshMyTeamNews(); }
     if (tab !== 'news') loadData();
 }
 function setStat(stat) {
@@ -765,7 +783,7 @@ function loadData() {
         if (apply) siteData = fetched;
         renderAll(Boolean(apply));
         return siteData;
-    })().finally(() => { sportRequest = null; });
+    })().finally(() => { sportRequest = null; if (currentTab === 'team') renderMyTeam(); });
     return sportRequest;
 }
 function leagueData() {
@@ -793,6 +811,7 @@ function sportDataStatus(league, snapshotTime, now = Date.now()) {
 }
 
 function renderAll(refreshViews = true) {
+    if (currentTab === 'team') renderMyTeam();
     const status = document.getElementById('sport-data-status');
     if (status) {
         const label = sportDataStatus(leagueData(), siteData?.fetched_at)
@@ -1367,6 +1386,92 @@ function showNewsForLeague(league) {
     loadNewsSnapshot().then(show);
 }
 
+/* Mitt lag använder samma matcher och nyhetsurval som de ordinarie flikarna. */
+let myTeams = {};
+let myTeamNewsLoaded = false;
+try {
+    const saved = JSON.parse(localStorage.getItem('shlbriefen-my-team') || '{}');
+    for (const key of ['shl','allsvenskan']) if (typeof saved?.[key] === 'string') myTeams[key] = saved[key];
+} catch {}
+function chooseMyTeam(team) {
+    myTeams[currentLeague] = team;
+    try { localStorage.setItem('shlbriefen-my-team', JSON.stringify(myTeams)); } catch {}
+    renderMyTeam();
+    refreshMyTeamNews();
+}
+function clubMatches(league, club, now = Date.now()) {
+    const ours = game => game.home === club || game.away === club;
+    // Källan levererar matchtider i svensk tid. Jämför samma tidszon.
+    const localNow = new Intl.DateTimeFormat('sv-SE',{
+        timeZone:'Europe/Stockholm',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'
+    }).format(now);
+    const dateOrder = (a,b) => a.date.localeCompare(b.date);
+    const next = (league.upcoming || []).filter(g => ours(g) && !g.played && g.date >= localNow).sort(dateOrder)[0];
+    const last = (league.recentResults || []).filter(g => ours(g) && g.played &&
+        Number.isFinite(g.homeScore) && Number.isFinite(g.awayScore)).sort(dateOrder).at(-1);
+    return {next,last};
+}
+function mentionsMyClub(article, club) {
+    const hay = ' ' + (article.title + ' ' + article.description).toLocaleLowerCase('sv-SE')
+        .replace(/[^\p{L}\p{N}]+/gu, ' ') + ' ';
+    if (club === 'AIK') return /\baik\b/.test(hay.replaceAll('skellefteå aik', ''));
+    const aliases = [...TEAM_NAME_KEYWORDS.filter(x => x.team === club).map(x => x.kw), club.toLocaleLowerCase('sv-SE')];
+    return aliases.some(word => hay.includes(' ' + word.replace(/[^\p{L}\p{N}]+/gu, ' ') + ' '));
+}
+function renderMyTeam() {
+    const ld = leagueData(), club = myTeams[currentLeague] || '';
+    const select = document.getElementById('my-team-select');
+    const teams = [...new Set([...(ld?.standings || []).map(x => x.team).filter(Boolean), ...(club ? [club] : [])])]
+        .sort((a,b) => a.localeCompare(b,'sv'));
+    const signature = JSON.stringify(teams);
+    if (select.dataset.options !== signature) {
+        select.replaceChildren(new Option('Välj lag',''), ...teams.map(t => new Option(t,t)));
+        select.dataset.options = signature;
+    }
+    select.value = club;
+    const games = document.getElementById('my-team-games');
+    games.replaceChildren();
+    const line = text => { const el = document.createElement('span'); el.style.display = 'block'; el.textContent = text; games.append(el); };
+    if (!ld) line(sportCheckedAt === null || sportRequest ? 'Hämtar lag och matcher…' : 'Lag och matcher kunde inte hämtas.');
+    else if (!club) line('Välj en klubb för att se matcher och nyheter.');
+    else {
+        const {next,last} = clubMatches(ld, club);
+        line(next ? 'Nästa match: ' + fmtDate(next.date) + ' · ' + next.home + ' – ' + next.away : 'Ingen kommande match för laget i den hämtade listan.');
+        line(last ? 'Senaste resultat: ' + fmtDate(last.date) + ' · ' + last.home + ' ' + last.homeScore + '–' + last.awayScore + ' ' + last.away : 'Inget resultat för laget i den hämtade listan.');
+        const ts = Date.parse(ld.matchesUpdatedAt || ld.sync?.updated_at || siteData?.fetched_at);
+        if (Number.isFinite(ts)) line((sportFromBackup || ld.sync?.status === 'carried' || Date.now()-ts>36*3600000 ? 'Sparade matchuppgifter från ' : 'Matchuppgifter uppdaterade ') +
+            new Date(ts).toLocaleString('sv-SE',{timeZone:'Europe/Stockholm',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}) + '.');
+    }
+    renderMyTeamNews();
+}
+function renderMyTeamNews() {
+    const club = myTeams[currentLeague] || '';
+    document.getElementById('my-team-news-box').hidden = !club;
+    if (!club) return;
+    const snapshot = newsState.snapshot;
+    const headlines = pickLeagueNews(snapshot,currentLeague).filter(a => mentionsMyClub(a,club)).slice(0,6);
+    const status = document.getElementById('my-team-news-status');
+    status.textContent = !snapshot && !myTeamNewsLoaded ? 'Hämtar nyheter…' :
+        newsStatus(snapshot,currentLeague,headlines) + (snapshot && !headlines.length ? ' Inga aktuella träffar för laget i nyhetsfilen.' : '');
+    const list = document.getElementById('my-team-news');
+    const signature = JSON.stringify(headlines.map(a => [a.link,a.title,a.source]));
+    if (list.dataset.rows === signature) return;
+    list.dataset.rows = signature;
+    list.replaceChildren(...headlines.map(a => {
+        const li = document.createElement('li'), link = document.createElement('a');
+        link.href = a.link;
+        link.rel = 'noopener noreferrer';
+        link.target = '_blank';
+        link.textContent = a.title;
+        li.append(link, ' · ' + a.source);
+        return li;
+    }));
+}
+function refreshMyTeamNews() {
+    if (currentTab !== 'team' || !myTeams[currentLeague]) return;
+    loadNewsSnapshot().then(() => { myTeamNewsLoaded = true; if (currentTab === 'team') renderMyTeamNews(); });
+}
+
 /* Init */
 function refreshVisibleSport() {
     if (!document.hidden && currentTab !== 'news' &&
@@ -1378,6 +1483,7 @@ loadData();
 showNewsForLeague(currentLeague);
 setInterval(() => {
     if (!document.hidden && currentTab === 'news') showNewsForLeague(currentLeague);
+    if (!document.hidden && currentTab === 'team') refreshMyTeamNews();
 }, 60 * 60_000);
 </script>
 
