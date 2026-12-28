@@ -379,6 +379,13 @@ footer { text-align: center; color: var(--text-muted); font-size: 12.5px; paddin
     .modal-score { font-size: 26px; }
     .modal-team .team-logo, .modal-team .team-dot { width: 32px; height: 32px; }
 }
+@media (max-width: 760px) {
+    .game-row { grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); gap: 6px; }
+    .game-row .game-date, .game-row .game-venue { grid-column: 1 / -1; font-size: 12px; }
+    .game-row .team-row, .game-row .game-score { position: static; transform: none; }
+    .game-row .team-row { gap: 4px; }
+    .game-row .team-name { white-space: normal; overflow-wrap: anywhere; }
+}
 </style>
 </head>
 <body class="league-shl">
@@ -1114,6 +1121,17 @@ function abbrTip(dict, label) {
     return tip ? ` title="${tip.replace(/"/g, '&quot;')}"` : '';
 }
 
+function sportStamp(ld, path) {
+    return ld.sync?.retained?.[path] || ld.sync?.updated_at || siteData?.fetched_at;
+}
+function addStamp(wrap, stamp, warning) {
+    const note = document.createElement('p');
+    const date = new Date(stamp);
+    note.textContent = (warning || '') + (Number.isFinite(date.getTime())
+        ? 'Hämtad ' + date.toLocaleString('sv-SE', {timeZone:'Europe/Stockholm',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}) + '.'
+        : 'Okänd hämtningstid.');
+    wrap.prepend(note);
+}
 function renderTable() {
     const ld = leagueData();
     const seasonTag = document.getElementById('table-season-tag');
@@ -1150,6 +1168,9 @@ function renderTable() {
         </div>
     `;
     wrap.innerHTML = html;
+    const stamp = sportStamp(ld, 'standings');
+    const newer = Date.parse(ld.matchesUpdatedAt) > Date.parse(stamp);
+    addStamp(wrap, stamp, newer ? 'Resultaten har uppdaterats senare. De senaste matcherna kan saknas i tabellen. ' : '');
 }
 
 // Alla statistikkategorier som visas under Statistik-fliken. `data(ld)` plockar ut
@@ -1202,6 +1223,10 @@ function renderStats() {
         </div>
     `;
     wrap.innerHTML = html;
+    const path = ({scoring:'scoringLeaders', goalies:'goalieLeaders', goalieGaa:'goalieGAA',
+        teamPowerplay:'teamStats.powerplay', teamPenaltyKill:'teamStats.penaltyKilling',
+        teamFairPlay:'teamStats.fairPlay'})[currentStat] || 'playerStats.' + currentStat;
+    addStamp(wrap, sportStamp(ld, path), ld.sync?.retained?.[path] ? 'Sparad statistik. ' : '');
 }
 
 /* =========================================================
