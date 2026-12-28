@@ -1353,7 +1353,7 @@ function newsStatus(snapshot, league, articles, now = Date.now(), usingFallback 
     });
     let text = usingFallback || now - saved > NEWS_MAX_AGE
         ? 'Visar sparade nyheter från ' + stamp + '.'
-        : 'Nyhetsfilen hämtad från källorna: ' + stamp + '.';
+        : 'Nyheter senast hämtade: ' + stamp + '.';
     const official = snapshot.sources[league === 'shl' ? 'shl' : 'ha'];
     if (official?.status !== 'fresh') text += ' Ligans egen nyhetskälla kunde inte uppdateras.';
     if (articles.some(a => a.saved)) text += ' Några artiklar visas från senaste fungerande hämtning.';
