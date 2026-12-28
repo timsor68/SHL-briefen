@@ -867,7 +867,7 @@ function renderMatches() {
     const resultsEl = document.getElementById('results-list');
     const upcomingEl = document.getElementById('upcoming-list');
     if (!ld) {
-        resultsEl.innerHTML = '<div class="status">Ingen data ännu — vänta på att shl-sync-actionen har körts en gång.</div>';
+        resultsEl.innerHTML = '<div class="status">Inga matchuppgifter tillgängliga just nu.</div>';
         upcomingEl.innerHTML = '';
         return;
     }
@@ -1138,7 +1138,7 @@ function renderTable() {
     seasonTag.textContent = ld && ld.seasonLabel ? ld.seasonLabel : '';
     const wrap = document.getElementById('standings-wrap');
     if (!ld || !ld.standings || !ld.standings.length) {
-        wrap.innerHTML = '<div class="status">Ingen tabelldata ännu — vänta på att shl-sync-actionen har körts en gång.</div>';
+        wrap.innerHTML = '<div class="status">Tabellen är inte tillgänglig just nu.</div>';
         return;
     }
     const rows = ld.standings.slice().sort((a, b) => a.rank - b.rank);
@@ -1199,7 +1199,7 @@ function renderStats() {
     seasonTag.textContent = ld && ld.seasonLabel ? ld.seasonLabel : '';
     const wrap = document.getElementById('stats-wrap');
     if (!ld) {
-        wrap.innerHTML = '<div class="status">Ingen statistik ännu — vänta på att shl-sync-actionen har körts en gång.</div>';
+        wrap.innerHTML = '<div class="status">Ingen statistik tillgänglig just nu.</div>';
         return;
     }
     const getList = STAT_CATEGORIES[currentStat] || STAT_CATEGORIES.scoring;
@@ -1377,7 +1377,7 @@ function renderArticles(articles, snapshot, league) {
     const el = document.getElementById('news');
     document.getElementById('hockey-news-status').textContent = newsStatus(snapshot, league, articles);
     if (!articles.length) {
-        el.innerHTML = snapshot ? '<div class="status">Inga artiklar hittades för den här serien i nyhetsfilen.</div>'
+        el.innerHTML = snapshot ? '<div class="status">Inga artiklar för den här serien just nu.</div>'
                                 : '<div class="status">Kunde inte ladda nyheter just nu.</div>';
         return;
     }
@@ -1477,7 +1477,7 @@ function renderMyTeamNews() {
     const headlines = pickLeagueNews(snapshot,currentLeague).filter(a => mentionsMyClub(a,club)).slice(0,6);
     const status = document.getElementById('my-team-news-status');
     status.textContent = !snapshot && !myTeamNewsLoaded ? 'Hämtar nyheter…' :
-        newsStatus(snapshot,currentLeague,headlines) + (snapshot && !headlines.length ? ' Inga aktuella träffar för laget i nyhetsfilen.' : '');
+        newsStatus(snapshot,currentLeague,headlines) + (snapshot && !headlines.length ? ' Inga aktuella nyheter om laget.' : '');
     const list = document.getElementById('my-team-news');
     const signature = JSON.stringify(headlines.map(a => [a.link,a.title,a.source]));
     if (list.dataset.rows === signature) return;
